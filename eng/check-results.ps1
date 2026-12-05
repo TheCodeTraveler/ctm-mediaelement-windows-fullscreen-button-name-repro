@@ -44,14 +44,18 @@ $evidence += '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
 foreach ($number in 1..3) {
     $state = $stateFiles[$number]
     $uia = $uiaFiles[$number]
-    foreach ($button in 'FullWindowButton', 'PlayPauseButton') {
-        $inProcess = if ($button -eq 'FullWindowButton') { $state.fullWindowButton } else { $state.playPauseButton }
+    foreach ($button in 'FullWindowButton', 'PlayPauseButton', 'VolumeMuteButton') {
+        $inProcess = switch ($button) { 'FullWindowButton' { $state.fullWindowButton } 'PlayPauseButton' { $state.playPauseButton } default { $state.volumeMuteButton } }
         $outOfProcess = $uia.$button
         $evidence += "| $number | $button | ``$(Show $inProcess.peerName)`` | ``$(Show $inProcess.automationPropertiesName)`` | ``$(Show $inProcess.toolTip)`` | $(Show $inProcess.isEnabled) | ``$(Show $outOfProcess.name)`` | ``$(Show $outOfProcess.localizedControlType)`` | $(Show $outOfProcess.isKeyboardFocusable) | $(Show $outOfProcess.windowClassName) |"
     }
 }
 $evidence += ''
-$evidence += "Visible buttons in state 1: " + $(if ($stateFiles[1].visibleButtons -is [string]) { $stateFiles[1].visibleButtons } else { (@($stateFiles[1].visibleButtons) | ForEach-Object { "$($_.name) (peer '$($_.peerName)', enabled $($_.isEnabled))" }) -join '; ' })
+foreach ($number in 1..3) {
+    $visibleButtons = $stateFiles[$number].visibleButtons
+    $evidence += "Visible buttons in state ${number}: " + $(if ($visibleButtons -is [string]) { $visibleButtons } else { (@($visibleButtons) | ForEach-Object { "$($_.name) (peer '$($_.peerName)', tooltip '$($_.toolTip)', enabled $($_.isEnabled))" }) -join '; ' })
+    $evidence += ''
+}
 $evidence += ''
 $evidence += "WinUI module: $(($results.modules.winUI | ConvertTo-Json -Compress)); Windows App Runtime module: $(($results.modules.windowsAppRuntime | ConvertTo-Json -Compress))"
 $evidence += "WinUI translation files (.mui): $(($results.winUITranslationFiles | ConvertTo-Json -Compress))"
@@ -103,6 +107,10 @@ foreach ($number in 1..3) {
 
     $fullScreenUia = $uia.FullWindowButton
     $playUia = $uia.PlayPauseButton
+    $muteUia = $uia.VolumeMuteButton
+    $visibleNames = @(@($state.visibleButtons) | ForEach-Object { $_.name })
+    Check "$prefix FullWindowButton is laid out" $true ([bool]([double]$state.fullWindowButton.actualWidth -gt 0))
+    Check "$prefix visible buttons include FullWindowButton and PlayPauseButton" $true ([bool](($visibleNames -ccontains 'FullWindowButton') -and ($visibleNames -ccontains 'PlayPauseButton')))
 
     switch ($Scenario) {
         'bug' {
@@ -119,6 +127,9 @@ foreach ($number in 1..3) {
             Check "$prefix only visible button without a peer name" 'FullWindowButton' ($unnamedButtons -join ',')
             Check "$prefix PlayPauseButton peer name" 'Play' $state.playPauseButton.peerName
             Check "$prefix PlayPauseButton UI Automation Name" 'Play' $playUia.name
+            Check "$prefix VolumeMuteButton UI Automation Name" 'Mute' $muteUia.name
+            $untooltippedButtons = @($state.visibleButtons | Where-Object { $_.toolTip -ceq '(none)' } | ForEach-Object { $_.name })
+            Check "$prefix only visible button without a tooltip" 'FullWindowButton' ($untooltippedButtons -join ',')
         }
         'control' {
             Check "$prefix PlayPauseButton peer name" 'Play' $state.playPauseButton.peerName
@@ -127,6 +138,12 @@ foreach ($number in 1..3) {
             Check "$prefix PlayPauseButton found by UI Automation" $true $playUia.found
             Check "$prefix PlayPauseButton UI Automation Name" 'Play' $playUia.name
             Check "$prefix PlayPauseButton control type Narrator reads" 'app bar button' $playUia.localizedControlType
+            Check "$prefix VolumeMuteButton peer name" 'Mute' $state.volumeMuteButton.peerName
+            Check "$prefix VolumeMuteButton tooltip" 'ToolTip: Mute' $state.volumeMuteButton.toolTip
+            Check "$prefix VolumeMuteButton isEnabled" $true $state.volumeMuteButton.isEnabled
+            Check "$prefix VolumeMuteButton found by UI Automation" $true $muteUia.found
+            Check "$prefix VolumeMuteButton UI Automation Name" 'Mute' $muteUia.name
+            Check "$prefix VolumeMuteButton control type Narrator reads" 'app bar button' $muteUia.localizedControlType
         }
         'workaround' {
             $text = if ($number -eq 2) { 'Exit Full Screen' } else { 'Full Screen' }

@@ -19,6 +19,7 @@ static class SelfTest
 {
 	const string fullWindowButtonName = "FullWindowButton";
 	const string playPauseButtonName = "PlayPauseButton";
+	const string volumeMuteButtonName = "VolumeMuteButton";
 	const string noToolTip = "(none)";
 	static readonly TimeSpan templateTimeout = TimeSpan.FromSeconds(15);
 	static readonly TimeSpan stateChangeTimeout = TimeSpan.FromSeconds(10);
@@ -57,16 +58,19 @@ static class SelfTest
 
 		AppBarButton? fullWindowButton = null;
 		AppBarButton? playPauseButton = null;
+		AppBarButton? volumeMuteButton = null;
 		var didFindButtons = await WaitUntilAsync(() =>
 		{
 			fullWindowButton ??= FindDescendant<AppBarButton>(playerElement.TransportControls, fullWindowButtonName);
 			playPauseButton ??= FindDescendant<AppBarButton>(playerElement.TransportControls, playPauseButtonName);
-			return fullWindowButton is not null && playPauseButton is not null;
+			volumeMuteButton ??= FindDescendant<AppBarButton>(playerElement.TransportControls, volumeMuteButtonName);
+			return fullWindowButton is not null && playPauseButton is not null && volumeMuteButton is not null
+				&& IsLaidOut(fullWindowButton) && IsLaidOut(playPauseButton) && IsLaidOut(volumeMuteButton);
 		}, templateTimeout);
 
-		if (!didFindButtons || fullWindowButton is null || playPauseButton is null)
+		if (!didFindButtons || fullWindowButton is null || playPauseButton is null || volumeMuteButton is null)
 		{
-			throw new InvalidOperationException($"The transport controls template did not load: {fullWindowButtonName} found={fullWindowButton is not null}, {playPauseButtonName} found={playPauseButton is not null}.");
+			throw new InvalidOperationException($"The transport controls template did not load or lay out: {fullWindowButtonName} found={fullWindowButton is not null}, {playPauseButtonName} found={playPauseButton is not null}, {volumeMuteButtonName} found={volumeMuteButton is not null}.");
 		}
 
 		var workaroundStrings = scenario == "workaround" ? ApplyWorkaround(fullWindowButton, mauiMediaElement, playerElement) : null;
@@ -84,14 +88,16 @@ static class SelfTest
 		var didReachFullScreen = await WaitUntilAsync(() =>
 			appWindow.Presenter.Kind is AppWindowPresenterKind.FullScreen
 			&& IsShownFullScreen(mauiMediaElement, playerElement)
-			&& DescribeIcon(fullWindowButton) == "SymbolIcon BackToWindow", stateChangeTimeout);
+			&& DescribeIcon(fullWindowButton) == "SymbolIcon BackToWindow"
+			&& IsLaidOut(fullWindowButton) && IsLaidOut(playPauseButton) && IsLaidOut(volumeMuteButton), stateChangeTimeout);
 		states.Add(await RecordStateAsync(2, "after the first click (full screen)", didReachFullScreen));
 
 		Invoke(fullWindowButton);
 		var didReturnToWindow = await WaitUntilAsync(() =>
 			appWindow.Presenter.Kind == presenterKindBeforeFirstClick
 			&& !IsShownFullScreen(mauiMediaElement, playerElement)
-			&& DescribeIcon(fullWindowButton) == "FontIcon E740", stateChangeTimeout);
+			&& DescribeIcon(fullWindowButton) == "FontIcon E740"
+			&& IsLaidOut(fullWindowButton) && IsLaidOut(playPauseButton) && IsLaidOut(volumeMuteButton), stateChangeTimeout);
 		states.Add(await RecordStateAsync(3, "after the second click", didReturnToWindow));
 
 		WriteResults(scenario, workaroundStrings, states);
@@ -107,6 +113,7 @@ static class SelfTest
 				reachedExpectedState,
 				fullWindowButton = ReadButton(fullWindowButton),
 				playPauseButton = ReadButton(playPauseButton),
+				volumeMuteButton = ReadButton(volumeMuteButton),
 				visibleButtons = Diagnose(() => ReadVisibleButtons(playerElement))
 			};
 
@@ -123,7 +130,7 @@ static class SelfTest
 		{
 			processId = Environment.ProcessId,
 			label,
-			automationIds = new[] { fullWindowButtonName, playPauseButtonName }
+			automationIds = new[] { fullWindowButtonName, playPauseButtonName, volumeMuteButtonName }
 		}, jsonOptions);
 		File.WriteAllText(Path.Combine(ResultsDirectory, $"state-{number}.ready"), readyContent);
 
@@ -286,6 +293,9 @@ static class SelfTest
 		SymbolIcon symbolIcon => $"SymbolIcon {symbolIcon.Symbol}",
 		_ => "none"
 	};
+
+	// Invoke raises Click synchronously, so a state recorded right after it would otherwise be read before any layout pass.
+	static bool IsLaidOut(FrameworkElement element) => element.XamlRoot is not null && element.ActualWidth > 0;
 
 	static bool IsShownFullScreen(MauiMediaElement mauiMediaElement, MediaPlayerElement playerElement) => !mauiMediaElement.Children.Contains(playerElement);
 

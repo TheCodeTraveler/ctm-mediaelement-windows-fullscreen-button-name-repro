@@ -18,7 +18,7 @@ jobs:
                     -   scenario: bug
                         title: "Reproduce the bug: the full-screen button has no accessible name or tooltip"
                     -   scenario: control
-                        title: "Control: WinUI's own Play button is named"
+                        title: "Control: WinUI's own transport buttons (Play, Mute) are named"
                     -   scenario: workaround
                         title: "Workaround: the app names the button with WinUI's strings"
         steps:
