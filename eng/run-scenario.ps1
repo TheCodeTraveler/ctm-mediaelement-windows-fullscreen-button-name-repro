@@ -48,6 +48,8 @@ try {
 
     if (-not $process.WaitForExit($StepTimeoutSeconds * 1000)) {
         Write-Output "::error::The $Scenario scenario did not finish within $StepTimeoutSeconds seconds after state 3."
+    } else {
+        Write-Output "app exit code: $($process.ExitCode)"
     }
 }
 finally {

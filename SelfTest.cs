@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
@@ -7,14 +8,13 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using WinAutomationProperties = Microsoft.UI.Xaml.Automation.AutomationProperties;
 using WinToolTipService = Microsoft.UI.Xaml.Controls.ToolTipService;
 
 namespace FullScreenButtonNameRepro;
 
-// Clicks the real full-screen button through its automation peer (like a keyboard or screen reader does) and records what
-// assistive technology can read before the first click, in full screen and after the second click.
 static class SelfTest
 {
 	const string fullWindowButtonName = "FullWindowButton";
@@ -33,10 +33,9 @@ static class SelfTest
 
 	public static async Task RunAndExitAsync(MainPage page)
 	{
-		AppWindow? appWindow = null;
 		try
 		{
-			appWindow = ((Microsoft.UI.Xaml.Window)page.Window.Handler!.PlatformView!).AppWindow;
+			var appWindow = ((Microsoft.UI.Xaml.Window)page.Window.Handler!.PlatformView!).AppWindow;
 			await RunAsync(page, appWindow);
 			Environment.Exit(0);
 		}
@@ -45,10 +44,6 @@ static class SelfTest
 			Directory.CreateDirectory(ResultsDirectory);
 			File.WriteAllText(Path.Combine(ResultsDirectory, "error.txt"), $"REPRO_ERROR scenario={Scenario} {exception}");
 			Environment.Exit(1);
-		}
-		finally
-		{
-			appWindow?.SetPresenter(AppWindowPresenterKind.Default);
 		}
 	}
 
@@ -75,6 +70,10 @@ static class SelfTest
 		}
 
 		var workaroundStrings = scenario == "workaround" ? ApplyWorkaround(fullWindowButton, mauiMediaElement, playerElement) : null;
+		if (workaroundStrings is not null)
+		{
+			WriteJson("workaround-strings.json", workaroundStrings);
+		}
 
 		var states = new List<object>();
 		var presenterKindBeforeFirstClick = appWindow.Presenter.Kind;
@@ -82,18 +81,18 @@ static class SelfTest
 		states.Add(await RecordStateAsync(1, "before the first click", true));
 
 		Invoke(fullWindowButton);
-		var reachedFullScreen = await WaitUntilAsync(() =>
+		var didReachFullScreen = await WaitUntilAsync(() =>
 			appWindow.Presenter.Kind is AppWindowPresenterKind.FullScreen
 			&& IsShownFullScreen(mauiMediaElement, playerElement)
 			&& DescribeIcon(fullWindowButton) == "SymbolIcon BackToWindow", stateChangeTimeout);
-		states.Add(await RecordStateAsync(2, "after the first click (full screen)", reachedFullScreen));
+		states.Add(await RecordStateAsync(2, "after the first click (full screen)", didReachFullScreen));
 
 		Invoke(fullWindowButton);
-		var reachedWindowedAgain = await WaitUntilAsync(() =>
+		var didReturnToWindow = await WaitUntilAsync(() =>
 			appWindow.Presenter.Kind == presenterKindBeforeFirstClick
 			&& !IsShownFullScreen(mauiMediaElement, playerElement)
 			&& DescribeIcon(fullWindowButton) == "FontIcon E740", stateChangeTimeout);
-		states.Add(await RecordStateAsync(3, "after the second click", reachedWindowedAgain));
+		states.Add(await RecordStateAsync(3, "after the second click", didReturnToWindow));
 
 		WriteResults(scenario, workaroundStrings, states);
 
@@ -102,14 +101,17 @@ static class SelfTest
 			var state = new
 			{
 				label,
-				presenterKind = appWindow.Presenter.Kind.ToString(),
+				presenterKind = Diagnose(() => appWindow.Presenter.Kind.ToString()),
 				isElementShownFullScreen = IsShownFullScreen(mauiMediaElement, playerElement),
-				openPopupCount = VisualTreeHelper.GetOpenPopupsForXamlRoot(playerElement.XamlRoot).Count,
+				openPopupCount = Diagnose(() => VisualTreeHelper.GetOpenPopupsForXamlRoot(playerElement.XamlRoot).Count),
 				reachedExpectedState,
 				fullWindowButton = ReadButton(fullWindowButton),
-				playPauseButton = ReadButton(playPauseButton)
+				playPauseButton = ReadButton(playPauseButton),
+				visibleButtons = Diagnose(() => ReadVisibleButtons(playerElement))
 			};
 
+			// Written before the hand-over so a later crash or timeout cannot lose this state.
+			WriteJson($"state-{number}.json", state);
 			await HandOverToPowerShellAsync(number, label);
 			return state;
 		}
@@ -138,9 +140,9 @@ static class SelfTest
 		var enter = WinUIStrings.LoadEnterFullScreenText();
 		var exit = WinUIStrings.LoadExitFullScreenText();
 
-		Name(enter.Text);
+		SetNameAndToolTip(enter.Text);
 		// Subscribed after the toolkit's own handler, so it runs after the element has moved into or out of full screen.
-		fullWindowButton.Click += (_, _) => Name(IsShownFullScreen(mauiMediaElement, playerElement) ? exit.Text : enter.Text);
+		fullWindowButton.Click += (_, _) => SetNameAndToolTip(IsShownFullScreen(mauiMediaElement, playerElement) ? exit.Text : enter.Text);
 
 		var turkish = WinUIStrings.LoadInLanguage("tr-TR");
 		var german = WinUIStrings.LoadInLanguage("de-DE");
@@ -153,7 +155,7 @@ static class SelfTest
 			deDE = new { enter = german.Enter, exit = german.Exit }
 		};
 
-		void Name(string text)
+		void SetNameAndToolTip(string text)
 		{
 			WinAutomationProperties.SetName(fullWindowButton, text);
 			WinToolTipService.SetToolTip(fullWindowButton, text);
@@ -165,19 +167,92 @@ static class SelfTest
 		var results = new
 		{
 			scenario,
+			uiCulture = CultureInfo.CurrentUICulture.Name,
+			applicationLanguages = Diagnose(() => Windows.Globalization.ApplicationLanguages.Languages.ToArray()),
 			versions = new
 			{
-				mediaElement = InformationalVersionOf(typeof(MauiMediaElement)),
-				mauiControls = InformationalVersionOf(typeof(Microsoft.Maui.Controls.Button)),
-				windowsAppRuntime = Microsoft.Windows.ApplicationModel.WindowsAppRuntime.RuntimeInfo.AsString
+				mediaElement = Diagnose(() => InformationalVersionOf(typeof(MauiMediaElement))),
+				mauiControls = Diagnose(() => InformationalVersionOf(typeof(Microsoft.Maui.Controls.Button)))
 			},
-			uiCulture = CultureInfo.CurrentUICulture.Name,
-			applicationLanguages = Windows.Globalization.ApplicationLanguages.Languages.ToArray(),
+			modules = new
+			{
+				winUI = Diagnose(() => DescribeModule("Microsoft.ui.xaml.dll")),
+				windowsAppRuntime = Diagnose(() => DescribeModule("Microsoft.WindowsAppRuntime.dll"))
+			},
+			winUITranslationFiles = Diagnose(DescribeTranslationFiles),
 			workaroundStrings,
 			states
 		};
-		File.WriteAllText(Path.Combine(ResultsDirectory, "results.json"), JsonSerializer.Serialize(results, jsonOptions));
+		WriteJson("results.json", results);
 		File.WriteAllText(Path.Combine(ResultsDirectory, "marker.txt"), $"REPRO_RESULT scenario={scenario} states={states.Count}");
+	}
+
+	static void WriteJson(string fileName, object value) => File.WriteAllText(Path.Combine(ResultsDirectory, fileName), JsonSerializer.Serialize(value, jsonOptions));
+
+	// A failing diagnostic must never stop the evidence from being written.
+	static object Diagnose<T>(Func<T> read)
+	{
+		try
+		{
+			return read()!;
+		}
+		catch (Exception exception)
+		{
+			return $"unavailable: {exception.GetType().Name}: {exception.Message}";
+		}
+	}
+
+	static object DescribeModule(string moduleName)
+	{
+		var module = FindLoadedModule(moduleName);
+		var moduleDirectory = Path.GetDirectoryName(module.FileName) ?? string.Empty;
+		return new
+		{
+			fileVersion = module.FileVersionInfo.FileVersion,
+			isLoadedFromAppFolder = string.Equals(moduleDirectory.TrimEnd(Path.DirectorySeparatorChar), AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+		};
+	}
+
+	static object DescribeTranslationFiles()
+	{
+		var moduleDirectory = Path.GetDirectoryName(FindLoadedModule("Microsoft.ui.xaml.dll").FileName) ?? string.Empty;
+		return new
+		{
+			enUS = File.Exists(Path.Combine(moduleDirectory, "en-US", "Microsoft.ui.xaml.dll.mui")),
+			trTR = File.Exists(Path.Combine(moduleDirectory, "tr-TR", "Microsoft.ui.xaml.dll.mui")),
+			deDE = File.Exists(Path.Combine(moduleDirectory, "de-DE", "Microsoft.ui.xaml.dll.mui"))
+		};
+	}
+
+	static ProcessModule FindLoadedModule(string moduleName) =>
+		Process.GetCurrentProcess().Modules.Cast<ProcessModule>().FirstOrDefault(module => string.Equals(module.ModuleName, moduleName, StringComparison.OrdinalIgnoreCase))
+		?? throw new FileNotFoundException($"{moduleName} is not loaded in this process.");
+
+	static List<object> ReadVisibleButtons(MediaPlayerElement playerElement)
+	{
+		var buttons = new List<object>();
+		CollectVisibleButtons(playerElement.TransportControls, buttons);
+		return buttons;
+	}
+
+	static void CollectVisibleButtons(DependencyObject root, List<object> buttons)
+	{
+		for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+		{
+			var child = VisualTreeHelper.GetChild(root, index);
+			if (child is ButtonBase button && button.Visibility is Microsoft.UI.Xaml.Visibility.Visible && button.ActualWidth > 0)
+			{
+				buttons.Add(new
+				{
+					name = button.Name,
+					isEnabled = button.IsEnabled,
+					peerName = Diagnose(() => FrameworkElementAutomationPeer.CreatePeerForElement(button).GetName()),
+					toolTip = DescribeToolTip(WinToolTipService.GetToolTip(button))
+				});
+			}
+
+			CollectVisibleButtons(child, buttons);
+		}
 	}
 
 	static object ReadButton(AppBarButton button)
@@ -185,12 +260,14 @@ static class SelfTest
 		var peer = FrameworkElementAutomationPeer.CreatePeerForElement(button);
 		return new
 		{
-			peerName = peer.GetName(),
-			automationId = peer.GetAutomationId(),
-			localizedControlType = peer.GetLocalizedControlType(),
-			automationPropertiesName = WinAutomationProperties.GetName(button),
-			toolTip = DescribeToolTip(WinToolTipService.GetToolTip(button)),
+			peerName = Diagnose(() => peer.GetName()),
+			automationId = Diagnose(() => peer.GetAutomationId()),
+			localizedControlType = Diagnose(() => peer.GetLocalizedControlType()),
+			automationPropertiesName = Diagnose(() => WinAutomationProperties.GetName(button)),
+			toolTip = Diagnose(() => DescribeToolTip(WinToolTipService.GetToolTip(button))),
 			visibility = button.Visibility.ToString(),
+			isEnabled = button.IsEnabled,
+			actualWidth = button.ActualWidth,
 			icon = DescribeIcon(button)
 		};
 	}

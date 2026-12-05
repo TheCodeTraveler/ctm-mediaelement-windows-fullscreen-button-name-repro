@@ -10,7 +10,12 @@ $ErrorActionPreference = 'Stop'
 
 $allAsExpected = $true
 foreach ($scenario in 'bug', 'control', 'workaround') {
-    & (Join-Path $PSScriptRoot 'run-scenario.ps1') -Scenario $scenario
+    try {
+        & (Join-Path $PSScriptRoot 'run-scenario.ps1') -Scenario $scenario
+    } catch {
+        Write-Host "The $scenario run failed: $_"
+        $allAsExpected = $false
+    }
     & (Join-Path $PSScriptRoot 'check-results.ps1') -Scenario $scenario
     if ($LASTEXITCODE -ne 0) { $allAsExpected = $false }
 }
